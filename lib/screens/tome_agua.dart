@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:math';
 import 'package:flutter/material.dart';
@@ -20,6 +21,7 @@ class _TomeAguaState extends State<TomeAgua> {
   int _metaDiaria = 1000;
   int _aguaTomada = 0;
   String? _idUnico; // ID único que se genera solo una vez
+  Timer? _timer; // Timer para actualización automática
 
   final List<String> metas = ['1 litro', '2 litros', '3 litros'];
 
@@ -31,7 +33,25 @@ class _TomeAguaState extends State<TomeAgua> {
     _cargarMetaDiaria();
     _cargarConsumoDiario();
     cargarMetaDesdeFirestore(); // Cargar meta desde Firebase
+    cargarAguaTomadaDesdeFirestore(); // Cargar agua tomada desde Firebase
     _cargarOGenerarIdUnico(); // Cargar o generar ID único
+
+    // Iniciar timer para actualización automática cada 10 segundos
+    _iniciarActualizacionAutomatica();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel(); // Cancelar el timer al destruir el widget
+    super.dispose();
+  }
+
+  void _iniciarActualizacionAutomatica() {
+    _timer = Timer.periodic(const Duration(seconds: 3), (timer) {
+      // Actualizar datos desde Firebase cada 3 segundos
+      cargarMetaDesdeFirestore();
+      cargarAguaTomadaDesdeFirestore();
+    });
   }
 
   Future<void> _cargarMetaDiaria() async {
@@ -119,7 +139,27 @@ class _TomeAguaState extends State<TomeAgua> {
           'meta_diaria': metaDiaria,
           'fecha': fechaStr,
           'timestamp': FieldValue.serverTimestamp(),
-        });
+        }, SetOptions(merge: true));
+  }
+
+  Future<void> guardarAguaTomadaEnFirestore(int aguaTomada) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    final ahora = DateTime.now();
+    final fechaStr =
+        "${ahora.year}-${ahora.month.toString().padLeft(2, '0')}-${ahora.day.toString().padLeft(2, '0')}";
+
+    await FirebaseFirestore.instance
+        .collection('usuarios')
+        .doc(user.uid)
+        .collection('metas')
+        .doc(fechaStr)
+        .set({
+          'agua_tomada': aguaTomada,
+          'fecha': fechaStr,
+          'timestamp': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
   }
 
   Future<void> cargarMetaDesdeFirestore() async {
@@ -160,6 +200,38 @@ class _TomeAguaState extends State<TomeAgua> {
       }
     } catch (e) {
       print('Error al cargar meta desde Firestore: $e');
+    }
+  }
+
+  Future<void> cargarAguaTomadaDesdeFirestore() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    final ahora = DateTime.now();
+    final fechaStr =
+        "${ahora.year}-${ahora.month.toString().padLeft(2, '0')}-${ahora.day.toString().padLeft(2, '0')}";
+
+    try {
+      final doc =
+          await FirebaseFirestore.instance
+              .collection('usuarios')
+              .doc(user.uid)
+              .collection('metas')
+              .doc(fechaStr)
+              .get();
+
+      if (doc.exists && doc.data()!.containsKey('agua_tomada')) {
+        final aguaTomadaFirestore = doc['agua_tomada'] as int;
+        setState(() {
+          _aguaTomada = aguaTomadaFirestore;
+        });
+
+        // También guardar en SharedPreferences para sincronizar
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt("agua_${fechaStr}", aguaTomadaFirestore);
+      }
+    } catch (e) {
+      print('Error al cargar agua tomada desde Firestore: $e');
     }
   }
 
@@ -399,6 +471,9 @@ class _TomeAguaState extends State<TomeAgua> {
                             await registrarTomaDeAguaEnFirestore(
                               250, // Solo registramos 250 ml por sorbo
                             ); // Firebase
+                            await guardarAguaTomadaEnFirestore(
+                              _aguaTomada,
+                            ); // Guardar total en metas
                           },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: Colors.white,
@@ -418,11 +493,14 @@ class _TomeAguaState extends State<TomeAgua> {
                         const SizedBox(height: 10),
                         if (_aguaTomada > 0)
                           TextButton(
-                            onPressed: () {
+                            onPressed: () async {
                               setState(() {
                                 _aguaTomada = 0;
                               });
-                              guardarConsumoDiario(0);
+                              await guardarConsumoDiario(0);
+                              await guardarAguaTomadaEnFirestore(
+                                0,
+                              ); // Reiniciar también en Firebase
                             },
                             child: const Text(
                               "Reiniciar",
