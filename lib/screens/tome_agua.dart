@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:aqualert/screens/alertas.dart';
@@ -18,6 +19,7 @@ class _TomeAguaState extends State<TomeAgua> {
   String? _metaDiariaSeleccionada;
   int _metaDiaria = 1000;
   int _aguaTomada = 0;
+  String? _idUnico; // ID único que se genera solo una vez
 
   final List<String> metas = ['1 litro', '2 litros', '3 litros'];
 
@@ -28,6 +30,8 @@ class _TomeAguaState extends State<TomeAgua> {
     super.initState();
     _cargarMetaDiaria();
     _cargarConsumoDiario();
+    cargarMetaDesdeFirestore(); // Cargar meta desde Firebase
+    _cargarOGenerarIdUnico(); // Cargar o generar ID único
   }
 
   Future<void> _cargarMetaDiaria() async {
@@ -98,6 +102,116 @@ class _TomeAguaState extends State<TomeAgua> {
     }
   }
 
+  Future<void> guardarMetaEnFirestore(int metaDiaria) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    final ahora = DateTime.now();
+    final fechaStr =
+        "${ahora.year}-${ahora.month.toString().padLeft(2, '0')}-${ahora.day.toString().padLeft(2, '0')}";
+
+    await FirebaseFirestore.instance
+        .collection('usuarios')
+        .doc(user.uid)
+        .collection('metas')
+        .doc(fechaStr)
+        .set({
+          'meta_diaria': metaDiaria,
+          'fecha': fechaStr,
+          'timestamp': FieldValue.serverTimestamp(),
+        });
+  }
+
+  Future<void> cargarMetaDesdeFirestore() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    final ahora = DateTime.now();
+    final fechaStr =
+        "${ahora.year}-${ahora.month.toString().padLeft(2, '0')}-${ahora.day.toString().padLeft(2, '0')}";
+
+    try {
+      final doc =
+          await FirebaseFirestore.instance
+              .collection('usuarios')
+              .doc(user.uid)
+              .collection('metas')
+              .doc(fechaStr)
+              .get();
+
+      if (doc.exists) {
+        final metaFirestore = doc['meta_diaria'] as int;
+        setState(() {
+          _metaDiaria = metaFirestore;
+
+          final seleccion = metas.firstWhere((m) {
+            if (m == '1 litro' && _metaDiaria == 1000) return true;
+            if (m == '2 litros' && _metaDiaria == 2000) return true;
+            if (m == '3 litros' && _metaDiaria == 3000) return true;
+            return false;
+          }, orElse: () => '');
+
+          _metaDiariaSeleccionada = seleccion.isEmpty ? null : seleccion;
+        });
+
+        // También guardar en SharedPreferences para sincronizar
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setInt('meta_diaria', metaFirestore);
+      }
+    } catch (e) {
+      print('Error al cargar meta desde Firestore: $e');
+    }
+  }
+
+  // Función para generar un ID único
+  String _generarIdUnico() {
+    const String chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+    final Random random = Random();
+    String codigo = '';
+
+    for (int i = 0; i < 6; i++) {
+      codigo += chars[random.nextInt(chars.length)];
+    }
+
+    return codigo;
+  }
+
+  // Función para cargar o generar el ID único
+  Future<void> _cargarOGenerarIdUnico() async {
+    final prefs = await SharedPreferences.getInstance();
+    String? idGuardado = prefs.getString('id_unico_usuario');
+
+    if (idGuardado == null) {
+      // Si no existe, generar uno nuevo
+      idGuardado = _generarIdUnico();
+      await prefs.setString('id_unico_usuario', idGuardado);
+      await _guardarIdUnicoEnFirestore(idGuardado);
+    }
+
+    setState(() {
+      _idUnico = idGuardado;
+    });
+  }
+
+  // Función para guardar el ID único en Firestore
+  Future<void> _guardarIdUnicoEnFirestore(String idUnico) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    try {
+      await FirebaseFirestore.instance.collection('usuarios').doc(user.uid).set(
+        {
+          'id_unico': idUnico,
+          'fecha_creacion': FieldValue.serverTimestamp(),
+          'uid_firebase': user.uid,
+        },
+        SetOptions(merge: true),
+      ); // merge: true para no sobrescribir otros datos
+    } catch (e) {
+      print('Error al guardar ID único en Firestore: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -130,6 +244,9 @@ class _TomeAguaState extends State<TomeAgua> {
                       final prefs = await SharedPreferences.getInstance();
                       await prefs.setInt('meta_diaria', _metaDiaria);
                       await guardarConsumoDiario(0);
+                      await guardarMetaEnFirestore(
+                        _metaDiaria,
+                      ); // Guardar meta en Firebase
                     },
                   ),
                   Column(
@@ -145,6 +262,50 @@ class _TomeAguaState extends State<TomeAgua> {
                 ],
               ),
             ),
+            // Mostrar ID único
+            if (_idUnico != null)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16.0,
+                  vertical: 8.0,
+                ),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12.0),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    border: Border.all(color: Colors.indigo.shade100),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        "Tu ID único:",
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: Colors.indigo,
+                          fontSize: 14,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _idUnico!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.black87,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        "Este ID se registra automáticamente en la base de datos",
+                        style: TextStyle(fontSize: 10, color: Colors.grey),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16.0),
